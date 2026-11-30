@@ -273,7 +273,7 @@ syntax_ok() {
 }
 
 restart_container() {
-  ( cd "$VT_TARGET" && docker compose up -d >/dev/null && docker compose restart app >/dev/null )
+  ( cd "$VT_TARGET" && docker compose up -d >/dev/null && docker compose restart dytx >/dev/null )
 }
 
 healthy() {

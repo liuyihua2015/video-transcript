@@ -11,7 +11,15 @@ import { fileURLToPath } from 'node:url';
 
 import { detectPlatform, platformList } from './platforms.js';
 import { checkDuration, checkSize, limits, resolveSource } from './resolve.js';
-import { assertFfmpeg, cleanupDir, downloadVideo, extractAudioSegments, makeSilenceClip } from './audio.js';
+import {
+  assertFfmpeg,
+  cleanupDir,
+  downloadVideo,
+  extractAudioSegments,
+  makeSilenceClip,
+  probeDuration,
+} from './audio.js';
+import { mediaExtOf, readUploadName, receiveUpload, titleOf } from './upload.js';
 import { ytdlpDownload, ytdlpVersion } from './ytdlp.js';
 import { pickUrl } from './util.js';
 import {
@@ -35,7 +43,10 @@ const JOB_TTL = 30 * 60 * 1000;
 /** 内存任务表：单机工具站够用，重启即清空 */
 const jobs = new Map();
 
-function createJob() {
+/** 正在接收的上传数：上传要往磁盘写整段视频，单独限流 */
+let uploadsInFlight = 0;
+
+function createJob(stages) {
   const id = randomUUID();
   jobs.set(id, {
     id,
@@ -44,6 +55,8 @@ function createJob() {
     message: '排队中…',
     progress: 0,
     createdAt: Date.now(),
+    // 本次任务有哪几步：链接模式从「解析」开始，上传模式从「接收文件」开始（都含合并步骤）
+    stages,
     result: null,
     error: null,
   });
@@ -161,13 +174,24 @@ function refundSiteQuota(ip) {
   if (siteDaily.used > 0) siteDaily.used--;
 }
 
-const STAGES = [
+const STAGES_LINK = [
   { key: 'parse', label: '解析链接', progress: 12 },
   { key: 'download', label: '获取媒体', progress: 35 },
   { key: 'audio', label: '提取音频', progress: 52 },
   { key: 'asr', label: '语音识别', progress: 70 },
   { key: 'merge', label: '整理文案', progress: 96 },
 ];
+
+// 上传模式：文件在创建任务时就已经落到工作目录，所以没有「解析 / 获取」两步。
+// 「接收文件」这段进度由浏览器自己上报（XHR upload 进度），服务端只保留它的位置。
+const STAGES_UPLOAD = [
+  { key: 'upload', label: '接收文件', progress: 20 },
+  { key: 'audio', label: '提取音频', progress: 38 },
+  { key: 'asr', label: '语音识别', progress: 66 },
+  { key: 'merge', label: '整理文案', progress: 96 },
+];
+
+const stageSteps = (stages) => stages.map((s) => ({ key: s.key, label: s.label }));
 
 /** 按平台把媒体文件取到工作目录 */
 async function fetchMedia(meta, workDir) {
@@ -192,38 +216,88 @@ function downloadMessage(meta) {
   return '正在用通用引擎获取媒体…';
 }
 
-async function runPipeline(job, platform, inputUrl, cfg) {
+/** 确定这次任务的媒体文件：链接模式先解析再下载，上传模式文件已经在工作目录里 */
+async function acquireMedia(job, source, workDir) {
+  const at = (key) => job.stages.find((s) => s.key === key)?.progress ?? 0;
+  const maxBytes = limits().maxMb * 1024 * 1024;
+
+  if (source.kind === 'file') {
+    // 上传的文件大小在接收时已经卡过（按字节边收边数），这里只补一个时长校验：
+    // 时长超限的视频没有必要花几分钟转码，ffprobe 一下就能提前拒绝
+    const duration = Math.round(await probeDuration(source.file));
+    checkDuration({ duration });
+    updateJob(job, {
+      status: 'running',
+      stage: 'audio',
+      message: '文件已收到，正在提取音频…',
+      progress: at('audio'),
+      preview: {
+        desc: source.name,
+        author: '',
+        cover: '',
+        duration,
+        source: '本地视频',
+        webUrl: '',
+      },
+    });
+    return {
+      mediaFile: source.file,
+      meta: {
+        sourceKey: 'upload',
+        sourceLabel: '本地视频',
+        desc: source.name,
+        author: '',
+        cover: '',
+        duration,
+        webUrl: '',
+      },
+    };
+  }
+
+  updateJob(job, { status: 'running', stage: 'parse', message: '正在解析链接…', progress: at('parse') });
+  const meta = await resolveSource(source.url, source.platform);
+  checkDuration(meta);
+
+  updateJob(job, {
+    stage: 'download',
+    message: downloadMessage(meta),
+    progress: at('download'),
+    preview: {
+      desc: meta.desc,
+      author: meta.author,
+      cover: meta.cover,
+      duration: meta.duration,
+      source: meta.sourceLabel,
+      webUrl: meta.webUrl,
+    },
+  });
+  const mediaFile = await fetchMedia(meta, workDir);
+  return { mediaFile, meta };
+}
+
+/**
+ * 跑一次完整流程。
+ * @param {object} job
+ * @param {{kind:'url', url:string, platform:object} | {kind:'file', file:string, name:string}} source
+ * @param {object} cfg 语音识别配置
+ */
+async function runPipeline(job, source, cfg) {
   const workDir = path.join(os.tmpdir(), 'video-transcript', job.id);
   const startedAt = Date.now();
   await fs.mkdir(workDir, { recursive: true });
+  const at = (key) => job.stages.find((s) => s.key === key)?.progress ?? 0;
 
   try {
-    // 1. 解析链接
-    updateJob(job, { status: 'running', stage: 'parse', message: '正在解析链接…', progress: STAGES[0].progress });
-    const meta = await resolveSource(inputUrl, platform);
-    checkDuration(meta);
-
-    // 2. 获取媒体
-    updateJob(job, {
-      stage: 'download',
-      message: downloadMessage(meta),
-      progress: STAGES[1].progress,
-      preview: {
-        desc: meta.desc,
-        author: meta.author,
-        cover: meta.cover,
-        duration: meta.duration,
-        source: meta.sourceLabel,
-        webUrl: meta.webUrl,
-      },
-    });
-    const mediaFile = await fetchMedia(meta, workDir);
+    // 1~2. 拿到媒体文件（解析 + 下载 / 上传已完成）
+    const { mediaFile, meta } = await acquireMedia(job, source, workDir);
 
     // 3. 抽音频 + 切片
-    updateJob(job, { stage: 'audio', message: '正在提取音频…', progress: STAGES[2].progress });
+    updateJob(job, { stage: 'audio', message: '正在提取音频…', progress: at('audio') });
     const { segments, totalDuration } = await extractAudioSegments(mediaFile, workDir, {
       segmentSeconds: SEGMENT_SECONDS,
     });
+    // 上传的文件只能靠真实音轨判时长，超限在这里拒绝（此时还没请求上游，额度会退）
+    checkDuration({ duration: totalDuration });
     if (meta.duration) {
       // 解析出的时长与实际音轨差太多，说明前面拿到的是预览片而不是完整作品
       if (totalDuration < meta.duration * 0.5 && meta.duration - totalDuration > 20) {
@@ -247,19 +321,19 @@ async function runPipeline(job, platform, inputUrl, cfg) {
     updateJob(job, {
       stage: 'asr',
       message: `语音识别中（${segments.length} 段）…`,
-      progress: STAGES[3].progress,
+      progress: at('asr'),
       asr: { model: cfg.model, total: segments.length, done: 0, keySource: cfg.source },
     });
     const rawSegments = await transcribeSegments(segments, cfg, (done, total) => {
       updateJob(job, {
-        progress: Math.round(STAGES[3].progress + (STAGES[4].progress - STAGES[3].progress) * (done / total)),
+        progress: Math.round(at('asr') + (at('merge') - at('asr')) * (done / total)),
         message: `语音识别中 ${done}/${total}…`,
         asr: { model: cfg.model, total, done, keySource: cfg.source },
       });
     });
 
     // 5. 合并成段
-    updateJob(job, { stage: 'merge', message: '正在整理文案…', progress: STAGES[4].progress });
+    updateJob(job, { stage: 'merge', message: '正在整理文案…', progress: at('merge') });
     const paragraphs = mergeIntoParagraphs(rawSegments);
     const plain = toPlainText(paragraphs);
     if (!plain.trim()) {
@@ -336,8 +410,17 @@ function sendJson(res, code, data) {
   res.end(body);
 }
 
-async function readBody(req, limit = 64 * 1024) {
-  const chunks = [];
+/**
+ * 提前拒绝一个大请求：先回响应，再把请求体读空丢弃。
+ * 不读完就断开会让 keep-alive 连接上残留的字节被当成下一个请求的开头，
+ * 所以这里老老实实 resume 掉（数据丢掉，但不落盘）。
+ */
+function sendAndDrain(req, res, code, data) {
+  sendJson(res, code, data);
+  req.resume();
+}
+
+async function readBody(req, limit = 64 * 1024) {  const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
@@ -362,8 +445,24 @@ function readAsrInput(body) {
   };
 }
 
-/** 把上游报错翻译成使用者看得懂的话 */
-function friendlyAsrError(message) {
+/**
+ * 上传接口的凭据走请求头 `x-asr-config`（base64 的 JSON）。
+ * 头里放不下就说明前端写错了，直接拒绝——不能静默回落站点密钥，
+ * 那会让「本意用自己的 Key」的请求花掉公共额度。
+ */
+function readAsrHeader(req) {
+  const raw = String(req.headers['x-asr-config'] || '').trim();
+  if (!raw) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+  } catch {
+    throw new Error('语音识别配置格式不正确，请刷新页面后重试');
+  }
+  return readAsrInput({ asr: parsed });
+}
+
+/** 把上游报错翻译成使用者看得懂的话 */function friendlyAsrError(message) {
   const msg = String(message || '');
   if (/\b(401|403)\b/.test(msg)) return '密钥无效，或这个账号没有该模型的权限，请检查 Key 是否填写正确';
   if (/\b429\b/.test(msg)) return '请求太频繁或额度已用完，稍等一会儿再试';
@@ -475,17 +574,118 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 429, { error: '当前排队任务过多，请稍后再试' });
       }
 
-      const job = createJob();
+      const job = createJob(STAGES_LINK);
       job.keySource = cfg.source;
       // 记下扣额度的是谁：任务在 ASR 之前失败时按此退还
       if (cfg.source === 'server') job.quotaIp = ip;
-      runPipeline(job, platform, target, cfg).catch((err) => log('pipeline crashed:', err));
+      runPipeline(job, { kind: 'url', url: target, platform }, cfg).catch((err) =>
+        log('pipeline crashed:', err)
+      );
       return sendJson(res, 202, {
         jobId: job.id,
         keySource: cfg.source,
         // 站点服务模式下把扣完的额度一并带回，前端不用再打一次 health
         siteQuota: quotaAfter,
-        stages: STAGES.map((s) => ({ key: s.key, label: s.label })),
+        stages: stageSteps(STAGES_LINK),
+      });
+    }
+
+    // 本地视频上传：body 是文件本身，文件名与语音识别凭据放请求头
+    // （不能放 query —— nginx 访问日志会记录完整 URI，Key 会落盘）
+    if (req.method === 'POST' && pathname === '/api/extract/upload') {
+      let cfg;
+      try {
+        cfg = asrConfig(readAsrHeader(req));
+      } catch (err) {
+        return sendAndDrain(req, res, 400, { error: err?.message || '语音识别配置不正确' });
+      }
+      if (!cfg.enabled) {
+        return sendAndDrain(req, res, 400, {
+          error: '站点没有配置公共识别密钥。请在页面「语音识别设置」里填入你自己的 API Key（只保存在你的浏览器里）',
+          needAsrKey: true,
+        });
+      }
+
+      // 这些前置校验都在接收文件之前做完：没必要为了一次注定失败的请求传几百 MB
+      const ip = clientIp(req);
+      if (cfg.source === 'server') {
+        const q = siteQuota(ip);
+        if (q.dailyRemaining <= 0 || q.perIpRemaining <= 0) {
+          return sendAndDrain(req, res, 429, {
+            error:
+              q.dailyRemaining <= 0
+                ? `本站今日的公共识别额度已用完（每天 ${q.dailyLimit} 次），可以先换成你自己的 API Key 继续用`
+                : `同一台设备一小时内已使用站点服务 ${q.perIpHourlyLimit} 次，请稍后再试或换成你自己的 API Key`,
+            quotaExceeded: true,
+            needAsrKey: true,
+            siteQuota: q,
+          });
+        }
+      }
+      const active = [...jobs.values()].filter((j) => j.status === 'running' || j.status === 'queued').length;
+      if (active >= Number(process.env.MAX_CONCURRENT_JOBS || 4)) {
+        return sendAndDrain(req, res, 429, { error: '当前排队任务过多，请稍后再试' });
+      }
+      // 上传是唯一会长时间占用磁盘的入口，单独再卡一道并发，避免几个大文件同时落盘
+      const maxUploads = Math.max(1, Number(process.env.MAX_CONCURRENT_UPLOADS || 3));
+      if (uploadsInFlight >= maxUploads) {
+        return sendAndDrain(req, res, 429, { error: '正在接收的文件太多了，请稍后再传' });
+      }
+
+      const maxBytes = limits().maxMb * 1024 * 1024;
+      const declared = Number(req.headers['content-length'] || 0);
+      if (declared > maxBytes) {
+        return sendAndDrain(req, res, 413, {
+          error: `文件体积 ${Math.round(declared / 1024 / 1024)}MB，超过上限 ${limits().maxMb}MB，请压缩或剪辑后再传`,
+          needAsrKey: false,
+        });
+      }
+
+      const job = createJob(STAGES_UPLOAD);
+      const workDir = path.join(os.tmpdir(), 'video-transcript', job.id);
+      const name = readUploadName(req);
+      let received;
+      uploadsInFlight++;
+      try {
+        await fs.mkdir(workDir, { recursive: true });
+        received = await receiveUpload(req, path.join(workDir, `upload${mediaExtOf(name)}`), { maxBytes });
+      } catch (err) {
+        // 文件没落全就等于这次任务没发生：清目录、删任务、不扣额度
+        await cleanupDir(workDir);
+        jobs.delete(job.id);
+        return sendJson(res, err?.status || 500, { error: err?.message || '文件接收失败，请重试' });
+      } finally {
+        uploadsInFlight--;
+      }
+
+      // 文件收好才扣额度：传一半失败不该让用户白掉一次
+      let quotaAfter = null;
+      if (cfg.source === 'server') {
+        const gate = consumeSiteQuota(ip);
+        if (!gate.ok) {
+          await cleanupDir(workDir);
+          jobs.delete(job.id);
+          return sendJson(res, 429, {
+            error: gate.error,
+            quotaExceeded: true,
+            needAsrKey: true,
+            siteQuota: gate.quota,
+          });
+        }
+        quotaAfter = gate.quota;
+      }
+
+      job.keySource = cfg.source;
+      if (cfg.source === 'server') job.quotaIp = ip;
+      log(`upload job ${job.id}: ${name} (${(received.bytes / 1024 / 1024).toFixed(1)}MB)`);
+      runPipeline(job, { kind: 'file', file: path.join(workDir, `upload${mediaExtOf(name)}`), name: titleOf(name) }, cfg).catch(
+        (err) => log('pipeline crashed:', err)
+      );
+      return sendJson(res, 202, {
+        jobId: job.id,
+        keySource: cfg.source,
+        siteQuota: quotaAfter,
+        stages: stageSteps(STAGES_UPLOAD),
       });
     }
 

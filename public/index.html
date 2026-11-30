@@ -165,6 +165,40 @@ img{ display:block; max-width:100%; }
   background:transparent;
 }
 .composer textarea::placeholder{ color:var(--ink-4); }
+
+/* 输入方式切换：粘贴链接 / 上传本地视频 */
+.composer-tabs{ display:flex; gap:.2rem; padding:.15rem .2rem 0; }
+.ctab{
+  appearance:none; border:none; background:none; cursor:pointer; font:inherit;
+  font-size:.8125rem; font-weight:600; color:var(--ink-3); line-height:1.2;
+  padding:.42rem .8rem; border-radius:8px;
+  transition:color .16s var(--ease-out), background .16s var(--ease-out);
+}
+.ctab:hover{ color:var(--ink); background:var(--bg-soft); }
+.ctab[aria-selected="true"]{ color:var(--brand); background:var(--brand-soft); }
+
+/* 拖放 / 选择本地文件 */
+.dropzone{
+  display:flex; align-items:center; gap:.85rem; margin:.15rem .15rem .35rem;
+  padding:1.15rem 1rem; border:1.5px dashed var(--line-strong); border-radius:var(--radius-lg);
+  background:var(--bg-softer); cursor:pointer; text-align:left;
+  transition:border-color .18s var(--ease-out), background .18s var(--ease-out);
+}
+.dropzone:hover, .dropzone:focus-visible{ border-color:var(--brand); background:var(--brand-soft); outline:none; }
+.dropzone .dz-icon{ width:26px; height:26px; flex:none; color:var(--ink-4); }
+.dropzone.has-file{ border-style:solid; border-color:var(--brand-line); background:var(--brand-soft); }
+.dropzone.has-file .dz-icon{ color:var(--brand); }
+.dropzone .dz-body{ min-width:0; flex:1; }
+.dz-title{ margin:0; font-size:.9375rem; font-weight:600; color:var(--ink); line-height:1.5; word-break:break-all; }
+.dz-hint{ margin:.25rem 0 0; font-size:.8125rem; color:var(--ink-4); line-height:1.6; }
+.dropzone.has-file .dz-hint{ color:var(--ink-3); }
+.dz-clear{
+  flex:none; background:#fff; border:1px solid var(--line-strong); border-radius:8px;
+  font:inherit; font-size:.75rem; color:var(--ink-3); padding:.35rem .6rem; cursor:pointer;
+}
+.dz-clear:hover{ color:var(--brand); border-color:var(--brand-line); }
+.composer.dragging{ border-color:var(--brand); box-shadow:var(--shadow-lg),0 0 0 4px rgba(254,44,85,.10); }
+.composer.dragging .dropzone{ border-color:var(--brand); background:var(--brand-soft); }
 .composer-foot{
   display:flex; align-items:center; justify-content:space-between; gap:var(--space-4);
   padding:.35rem .5rem .4rem .9rem; border-top:1px solid var(--line);
@@ -344,7 +378,7 @@ img{ display:block; max-width:100%; }
   transition:width .5s var(--ease-out);
 }
 
-.steps{ display:grid; grid-template-columns:repeat(4,1fr); gap:var(--space-3); margin-top:var(--space-5); }
+.steps{ display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:var(--space-3); margin-top:var(--space-5); }
 .step{ display:flex; align-items:center; gap:.5rem; font-size:.8125rem; color:var(--ink-4); }
 .step .mark{
   width:20px; height:20px; border-radius:50%; border:1.5px solid var(--line-strong);
@@ -596,15 +630,39 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
       <span class="pill-badge"><span class="dot" aria-hidden="true"></span>支持抖音 · 快手 · 哔哩哔哩等主流平台</span>
       <h1>把视频里的口播<br><em>变成可编辑的文案</em></h1>
       <p class="lede">
-        粘贴链接或整段分享口令，自动取音轨、识别语音、按句分段输出。<br>
+        粘贴链接或上传本地视频，自动取音轨、识别语音、按句分段输出。<br>
         带时间码，可复制、可导出 TXT 与 SRT 字幕。
       </p>
 
       <form class="composer" id="composer" autocomplete="off">
-        <label class="sr-only" for="linkInput">视频链接或分享口令</label>
-        <textarea id="linkInput" rows="3"
-          placeholder="粘贴视频链接或 App 分享出来的整段口令，例如：
+        <div class="composer-tabs" role="tablist" aria-label="输入方式">
+          <button class="ctab" id="tabLink" type="button" role="tab" aria-selected="true" aria-controls="linkPane">粘贴链接</button>
+          <button class="ctab" id="tabFile" type="button" role="tab" aria-selected="false" aria-controls="filePane">上传本地视频</button>
+        </div>
+
+        <div id="linkPane">
+          <label class="sr-only" for="linkInput">视频链接或分享口令</label>
+          <textarea id="linkInput" rows="3"
+            placeholder="粘贴视频链接或 App 分享出来的整段口令，例如：
 7.68 复制打开抖音，看看【某某的作品】https://v.douyin.com/xxxxxxx/"></textarea>
+        </div>
+
+        <!-- 本地视频：点选或拖入，提交时走 /api/extract/upload 直传 -->
+        <div id="filePane" hidden>
+          <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="选择或拖入本地视频文件">
+            <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 7.5A1.5 1.5 0 015.5 6h4l4 3h5a1.5 1.5 0 011.5 1.5v8A1.5 1.5 0 0118.5 20h-13A1.5 1.5 0 014 18.5v-11z"/>
+              <path d="M12 12v5M9.6 14.4L12 12l2.4 2.4"/>
+            </svg>
+            <div class="dz-body">
+              <p class="dz-title" id="dzTitle">点击选择视频，或把文件拖到这里</p>
+              <p class="dz-hint" id="dzHint">支持 mp4 / mov / mkv / mp3 等常见格式</p>
+            </div>
+            <button class="dz-clear" id="dzClear" type="button" hidden>移除</button>
+            <input type="file" id="fileInput" accept="video/*,audio/*" hidden>
+          </div>
+        </div>
+
         <div class="composer-foot">
           <span class="composer-hint"><span class="kbd">⌘</span><span class="kbd">Enter</span> 快速提交</span>
           <button class="btn btn-primary" id="submitBtn" type="submit">
@@ -1018,7 +1076,32 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  var STAGE_LABELS = ['解析链接', '获取媒体', '提取音频', '语音识别'];
+  /** base64(UTF-8)：上传接口用请求头带语音识别配置，头里只能是 ASCII */
+  function b64(str) {
+    var bytes = new TextEncoder().encode(str);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  var STAGE_DEFS_LINK = [
+    { key: 'parse', label: '解析链接' },
+    { key: 'download', label: '获取媒体' },
+    { key: 'audio', label: '提取音频' },
+    { key: 'asr', label: '语音识别' },
+    { key: 'merge', label: '整理文案' }
+  ];
+  /* 上传模式没有前两步；真实清单由服务端 202 响应带回，这里只是上传期间的占位 */
+  var STAGE_DEFS_UPLOAD = [
+    { key: 'upload', label: '接收文件' },
+    { key: 'audio', label: '提取音频' },
+    { key: 'asr', label: '语音识别' },
+    { key: 'merge', label: '整理文案' }
+  ];
+  var STAGE_DEFS = STAGE_DEFS_LINK;
+  var limits = { maxMb: 300, maxMinutes: 30 };
+  var pickedFile = null;
+  var inputMode = 'link';
   var LS_KEY = 'dytx.history.v1';
   var LS_ASR = 'dytx.asr.v1';
   var ASR_FALLBACK = { baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall' };
@@ -1093,9 +1176,11 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
 
   /* ---------- 步骤条 ---------- */
   function renderSteps(activeKey) {
-    var order = ['parse', 'download', 'audio', 'asr'];
-    var idx = order.indexOf(activeKey);
-    $('stepsEl').innerHTML = order.map(function (key, i) {
+    var idx = -1;
+    for (var i = 0; i < STAGE_DEFS.length; i++) {
+      if (STAGE_DEFS[i].key === activeKey) { idx = i; break; }
+    }
+    $('stepsEl').innerHTML = STAGE_DEFS.map(function (step, i) {
       var cls = 'step';
       if (idx === -1) cls += ' done';
       else if (i < idx) cls += ' done';
@@ -1103,7 +1188,7 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
       var mark = (idx === -1 || i < idx)
         ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5.5 5.5L20 7"/></svg>'
         : String(i + 1);
-      return '<div class="' + cls + '"><span class="mark">' + mark + '</span>' + STAGE_LABELS[i] + '</div>';
+      return '<div class="' + cls + '"><span class="mark">' + mark + '</span>' + step.label + '</div>';
     }).join('');
   }
 
@@ -1333,6 +1418,57 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
     el.textContent = '服务端只放行这些域名：' + hosts.join('、') + '。需要别的请让管理员用 ASR_EXTRA_HOSTS 追加。';
   }
 
+  /* ---------- 输入方式：粘贴链接 / 上传本地视频 ---------- */
+  function fmtSize(bytes) {
+    if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + ' GB';
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
+    return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  }
+
+  function setInputMode(mode, focus) {
+    inputMode = mode === 'file' ? 'file' : 'link';
+    var isFile = inputMode === 'file';
+    $('tabLink').setAttribute('aria-selected', String(!isFile));
+    $('tabFile').setAttribute('aria-selected', String(isFile));
+    $('linkPane').hidden = isFile;
+    $('filePane').hidden = !isFile;
+    if (focus) {
+      if (isFile) $('dropzone').focus();
+      else $('linkInput').focus();
+    }
+  }
+
+  /** 选中文件后只更新展示；真正的体积/格式校验在提交时再做一次（服务端也会校验） */
+  function renderPickedFile() {
+    var dz = $('dropzone');
+    var hint = limits.maxMb
+      ? '支持 mp4 / mov / mkv / mp3 等常见格式，单个不超过 ' + limits.maxMb + 'MB'
+      : '支持 mp4 / mov / mkv / mp3 等常见格式';
+    if (!pickedFile) {
+      dz.classList.remove('has-file');
+      $('dzTitle').textContent = '点击选择视频，或把文件拖到这里';
+      $('dzHint').textContent = hint;
+      $('dzClear').hidden = true;
+      return;
+    }
+    dz.classList.add('has-file');
+    $('dzTitle').textContent = pickedFile.name;
+    $('dzHint').textContent = fmtSize(pickedFile.size) + ' · 点击可更换文件';
+    $('dzClear').hidden = false;
+  }
+
+  function setPickedFile(file) {
+    if (!file) return;
+    if (limits.maxMb && file.size > limits.maxMb * 1024 * 1024) {
+      pickedFile = null;
+      renderPickedFile();
+      toast('文件 ' + fmtSize(file.size) + '，超过 ' + limits.maxMb + 'MB 上限，请压缩或剪辑后再传');
+      return;
+    }
+    pickedFile = file;
+    renderPickedFile();
+  }
+
   /* ---------- 提交 ---------- */
   function showOnly(id) {
     ['stageBand', 'errorBand', 'resultSection'].forEach(function (k) {
@@ -1341,6 +1477,8 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
   }
 
   function submit() {
+    if (inputMode === 'file') { submitFile(); return; }
+
     var value = $('linkInput').value.trim();
     if (!value) { toast('先粘贴一个视频链接'); $('linkInput').focus(); return; }
 
@@ -1351,6 +1489,7 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
     }
 
     stopPolling();
+    STAGE_DEFS = STAGE_DEFS_LINK;
     $('submitBtn').disabled = true;
     $('errorBand').hidden = true;
     $('resultSection').hidden = true;
@@ -1373,6 +1512,7 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
           if (res.body.needAsrKey) promptForKey(res.body.error || '先填一下语音识别 Key');
           throw new Error(res.body.error || '提交失败');
         }
+        if (res.body.stages) STAGE_DEFS = res.body.stages;
         poll(res.body.jobId);
         // 站点服务扣的是公共额度：能用响应里带回的数值就直接刷新，否则补一次 health
         if (res.body.siteQuota) renderSiteQuota(res.body.siteQuota);
@@ -1381,6 +1521,67 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
       .catch(function (err) {
         fail(err.message || '网络异常，请稍后重试');
       });
+  }
+
+  /** 本地视频：走 XHR 直传（只有它能拿到上传进度），body 就是文件，凭据放请求头 */
+  function submitFile() {
+    if (!pickedFile) { toast('先选一个视频文件'); $('dropzone').focus(); return; }
+
+    // 当前方式下拿不到可用凭据（站点没配 + 本机也没填）—— 先引到设置面板，别白传几百 MB
+    if (serverAsrKnown && !asrReady()) {
+      promptForKey('先填一下语音识别 Key');
+      return;
+    }
+    if (limits.maxMb && pickedFile.size > limits.maxMb * 1024 * 1024) {
+      fail('文件 ' + fmtSize(pickedFile.size) + '，超过上限 ' + limits.maxMb + 'MB，请压缩或剪辑后再传');
+      return;
+    }
+
+    stopPolling();
+    STAGE_DEFS = STAGE_DEFS_UPLOAD;
+    $('submitBtn').disabled = true;
+    $('errorBand').hidden = true;
+    $('resultSection').hidden = true;
+    $('previewStrip').hidden = true;
+    showOnly('stageBand');
+    setProgress(2, '正在上传…', 'upload');
+    $('stageBand').scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+    var usingSite = effectiveMode() === 'site';
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', api('extract/upload'));
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('x-file-name', encodeURIComponent(pickedFile.name));
+    var payload = asrPayload();
+    if (Object.keys(payload).length) xhr.setRequestHeader('x-asr-config', b64(JSON.stringify(payload)));
+
+    xhr.upload.onprogress = function (e) {
+      if (!e.lengthComputable || !e.total) return;
+      var pct = e.loaded / e.total;
+      setProgress(2 + 16 * pct, '正在上传 ' + Math.round(pct * 100) + '%…（' + fmtSize(e.loaded) + ' / ' + fmtSize(e.total) + '）', 'upload');
+    };
+
+    xhr.onload = function () {
+      var body = {};
+      try { body = JSON.parse(xhr.responseText || '{}') || {}; } catch (e) { body = {}; }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (body.siteQuota) renderSiteQuota(body.siteQuota);
+        if (body.needAsrKey) promptForKey(body.error || '先填一下语音识别 Key');
+        var msg = body.error;
+        if (!msg && xhr.status === 413) msg = '文件太大了，超过服务器允许的上限（' + limits.maxMb + 'MB）';
+        fail(msg || ('上传失败（HTTP ' + xhr.status + '）'));
+        return;
+      }
+      if (body.stages && body.stages.length) STAGE_DEFS = body.stages;
+      setProgress(20, '文件已上传，正在处理…');
+      if (body.siteQuota) renderSiteQuota(body.siteQuota);
+      else if (usingSite) setTimeout(refreshHealth, 800);
+      poll(body.jobId);
+    };
+    xhr.onerror = function () { fail('上传失败，检查一下网络后重试'); };
+    xhr.onabort = function () { fail('上传已取消'); };
+
+    xhr.send(pickedFile);
   }
 
   function poll(jobId) {
@@ -1393,6 +1594,7 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
           if (job.error && job.status === 'error') { fail(job.message || job.error); return; }
           if (job.preview && $('previewStrip').hidden) {
             $('pvCover').src = job.preview.cover || '';
+            $('pvCover').hidden = !job.preview.cover;
             $('pvTitle').textContent = job.preview.desc || '（无标题）';
             $('pvSub').textContent = [
               job.preview.source || '',
@@ -1479,7 +1681,8 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
   function succeed(data) {
     stopPolling();
     renderResult(data, false);
-    saveHistory($('linkInput').value.trim());
+    // 只有链接模式才进「最近」列表：本地文件没有可复用的地址
+    if (inputMode !== 'file') saveHistory($('linkInput').value.trim());
   }
 
   /* ---------- 历史 ---------- */
@@ -1509,6 +1712,7 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
       b.textContent = it.url.replace(/^https?:\/\//, '');
       b.title = it.url;
       b.addEventListener('click', function () {
+        setInputMode('link', false);
         $('linkInput').value = it.url;
         submit();
       });
@@ -1627,8 +1831,10 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
           model: h.asrModel || ASR_FALLBACK.model
         };
         siteQuota = h.siteQuota || null;
+        if (h.limits) limits = h.limits;
         renderHostsHelp(h.asrAllowedHosts);
         renderPlatforms(h.platforms, h.limits);
+        renderPickedFile();
         refreshAsrUI();
       })
       .catch(function () { serverAsrKnown = true; });
@@ -1638,6 +1844,54 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
 
   /* ---------- 事件绑定 ---------- */
   $('composer').addEventListener('submit', function (e) { e.preventDefault(); submit(); });
+
+  /* 输入方式切换 + 本地文件选择 / 拖放 */
+  $('tabLink').addEventListener('click', function () { setInputMode('link', true); });
+  $('tabFile').addEventListener('click', function () { setInputMode('file', true); });
+
+  $('dropzone').addEventListener('click', function (e) {
+    if (e.target === $('dzClear') || $('dzClear').contains(e.target)) return;
+    $('fileInput').click();
+  });
+  $('dropzone').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('fileInput').click(); }
+  });
+  $('fileInput').addEventListener('change', function () {
+    setPickedFile(this.files && this.files[0]);
+    this.value = ''; // 允许重复选同一个文件
+  });
+  $('dzClear').addEventListener('click', function (e) {
+    e.stopPropagation();
+    pickedFile = null;
+    renderPickedFile();
+  });
+
+  var composerEl = $('composer');
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    composerEl.addEventListener(ev, function (e) {
+      if (!e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') === -1) return;
+      e.preventDefault();
+      composerEl.classList.add('dragging');
+    });
+  });
+  composerEl.addEventListener('dragleave', function (e) {
+    if (e.relatedTarget && composerEl.contains(e.relatedTarget)) return;
+    composerEl.classList.remove('dragging');
+  });
+  composerEl.addEventListener('drop', function (e) {
+    if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    composerEl.classList.remove('dragging');
+    setInputMode('file', false);
+    setPickedFile(e.dataTransfer.files[0]);
+  });
+  /* 文件拖到输入框以外的地方时，别让浏览器直接打开它（会丢掉整个页面状态） */
+  ['dragover', 'drop'].forEach(function (ev) {
+    window.addEventListener(ev, function (e) {
+      if (e.target.closest && e.target.closest('#composer')) return;
+      e.preventDefault();
+    });
+  });
 
   $('linkInput').addEventListener('keydown', function (e) {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submit(); }
@@ -1686,6 +1940,7 @@ details.faq .faq-body b{ color:var(--ink); font-weight:650; }
 
   $('year').textContent = new Date().getFullYear();
   renderHistory();
+  renderPickedFile();
   refreshAsrUI();
   renderSteps('parse');
   setProgress(0, '等待提交…', 'parse');

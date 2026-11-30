@@ -72,7 +72,7 @@ update_ytdlp() {
       "curl -sSL --max-time 300 --retry 2 -o $REMOTE/bin/yt-dlp.new '$url' && chmod 755 $REMOTE/bin/yt-dlp.new && $REMOTE/bin/yt-dlp.new --version"; then
       ssh "${SSH_OPTS[@]}" "$HOST" "mv $REMOTE/bin/yt-dlp.new $REMOTE/bin/yt-dlp"
       echo "    完成"
-      ssh "${SSH_OPTS[@]}" "$HOST" "cd $REMOTE && sudo docker compose restart app >/dev/null && sleep 3"
+      ssh "${SSH_OPTS[@]}" "$HOST" "cd $REMOTE && sudo docker compose restart dytx >/dev/null && sleep 3"
       health
       return 0
     fi
@@ -111,7 +111,7 @@ case "${1:-deploy}" in
     echo "==> 重启容器（不重建镜像）"
     # up -d 在配置无变化时不会重启容器，而 server/*.js 的改动需要重启进程才生效
     # （public/ 是静态文件，每次读盘，不重启也能看到）
-    ssh "${SSH_OPTS[@]}" "$HOST" "cd $REMOTE && sudo docker compose up -d && sudo docker compose restart app"
+    ssh "${SSH_OPTS[@]}" "$HOST" "cd $REMOTE && sudo docker compose up -d && sudo docker compose restart dytx"
     health
     echo "==> 完成（hot）"
     exit 0
